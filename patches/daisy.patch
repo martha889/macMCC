@@ -34,7 +34,7 @@ index 7533e9f..7e5f14c 100644
                  if self.precise and self.faults(i):
                      lines = self.kept(lines)
 diff --git a/tools/daisy64.py b/tools/daisy64.py
-index 18b645b..49d5570 100644
+index 18b645b..6f05e58 100644
 --- a/tools/daisy64.py
 +++ b/tools/daisy64.py
 @@ -5,6 +5,9 @@ DAISY_DATA: the folder of the developer's own build data (system DLLs, shader to
@@ -162,6 +162,60 @@ index 18b645b..49d5570 100644
      stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
      with cf.ThreadPoolExecutor(JOBS) as ex:
          for f, r in zip(srcs, ex.map(one, srcs)):
+@@ -319,6 +373,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
+     r = subprocess.run(['clang', '-arch', ARCH, '-g', f'-Wl,-oso_prefix,{L}/'] + lk + [
+                         '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)
+     if r.returncode: print('\n'.join([l for l in (r.stdout + r.stderr).splitlines() if 'error' in l or 'Undefined' in l or '"_' in l or 'referenced from' in l][:20])); sys.exit('link failed')
++    if ARCH == 'arm64': subprocess.run([sys.executable, '-I', f'{os.path.dirname(os.path.abspath(__file__))}/rebase.py', 'bin'], check=True)   # too large for the usual place?
+     progress('compile', 1, 1); shutil.rmtree('obj', ignore_errors=True)
+     subprocess.run(['bash', '-s'], input=f'cd "{L}" && ' + script.split('\n', 1)[1], text=True, check=True)
+     if _cefb:   # the CEF framework and the helper bundles its subprocesses start from
+diff --git a/tools/rebase.py b/tools/rebase.py
+new file mode 100644
+index 0000000..ccd9ec6
+--- /dev/null
++++ b/tools/rebase.py
+@@ -0,0 +1,40 @@
++"""rebase.py <program> <base>: moves an arm64 Mac program to another preferred address (all segments but __PAGEZERO, sections, symbols).
++macOS keeps its shared libraries at 0x180000000, 2 GB above where the linker puts every program. One that reaches there does not start
++("syscall to map cache into shared region failed"), and ld ignores -image_base and -pagezero_size on arm64. Without <base> it is moved
++only if it is that large. Sign it afterwards."""
++import mmap,struct,sys
++p,base=sys.argv[1],int(sys.argv[2],0) if len(sys.argv)>2 else 0
++f=open(p,'r+b');b=mmap.mmap(f.fileno(),0)
++magic,cpu,_,kind,n,size,flags,_=struct.unpack_from('<8I',b,0)
++assert magic==0xfeedfacf and cpu==0x100000c and kind==2 and flags&0x200000
++cmds=[];i=32
++for _ in range(n):c,s=struct.unpack_from('<II',b,i);cmds.append((c,i,s));i+=s
++seg=lambda i:b[i+8:i+24].rstrip(b'\0')
++old=next(struct.unpack_from('<Q',b,i+24)[0] for c,i,s in cmds if c==0x19 and seg(i)==b'__TEXT');
++if not base:
++    end=max(sum(struct.unpack_from('<QQ',b,i+24)) for c,i,s in cmds if c==0x19)
++    if end<0x178000000:sys.exit()   # it fits, with room for the random part of its address
++    base=0x800000000
++d=base-old
++# pointers must be stored as distances from the program's start (chained fixups, format 6), so that they stay right
++c,i,s=next(x for x in cmds if x[0]==0x80000034);o=struct.unpack_from('<I',b,i+8)[0];so=o+struct.unpack_from('<I',b,o+4)[0]
++for k in range(struct.unpack_from('<I',b,so)[0]):
++    q=struct.unpack_from('<I',b,so+4+4*k)[0]
++    if q:
++        fmt=struct.unpack_from('<H',b,so+q+6)[0]
++        if fmt!=6:raise SystemExit(f'rebase: pointer format {fmt}, not 6')
++syms=0
++for c,i,s in cmds:
++    if c==0x19:
++        if seg(i)==b'__PAGEZERO':continue
++        v,=struct.unpack_from('<Q',b,i+24);struct.pack_into('<Q',b,i+24,v+d)
++        for k in range(struct.unpack_from('<I',b,i+64)[0]):
++            j=i+72+80*k+32;v,=struct.unpack_from('<Q',b,j);struct.pack_into('<Q',b,j,v+d)
++    elif c==2:
++        so,ns=struct.unpack_from('<II',b,i+8)
++        for j in range(so,so+16*ns,16):
++            t=b[j+4]
++            if (t&0xe0==0 and t&0xe==0xe) or t in(0x20,0x24,0x26,0x2e):
++                v,=struct.unpack_from('<Q',b,j+8)
++                if v>=old:struct.pack_into('<Q',b,j+8,v+d);syms+=1
++b.flush();print(f'moved from {old:#x} to {base:#x}, {syms} symbols')
 diff --git a/w64/a64glue.c b/w64/a64glue.c
 index ac2a122..6145282 100644
 --- a/w64/a64glue.c
@@ -842,10 +896,25 @@ index 880af12..3fbb262 100644
          r = [[PE2Ring new] autorelease]; r->w = w; r->h = h; r->f = f;
          for (int i = 0; i < 3; i++) {
 diff --git a/w64/game.m b/w64/game.m
-index c00484b..0c8e02e 100644
+index c00484b..1fe6425 100644
 --- a/w64/game.m
 +++ b/w64/game.m
-@@ -188,11 +188,12 @@ static void srcmix(xa *x, voice *v) {
+@@ -21,10 +21,12 @@
+ /* ---------------------------------------------------------------- controllers */
+ typedef struct { uint16_t b; uint8_t lt, rt; int16_t lx, ly, rx, ry; } __attribute__((packed)) xpad;
+ static int16_t ax(float v) { return v <= -1 ? -32768 : v >= 1 ? 32767 : (int16_t)(v * 32767); }
++volatile int w64_pad_asked; volatile double w64_pad_read[4];   /* user32.m tells the program about new controllers until it has read them */
++int w64_pad_count(void) { @autoreleasepool { int k = 0; for (GCController *c in [GCController controllers]) k += c.extendedGamepad != nil; return k < 4 ? k : 4; } }
+ static uint32_t xstate(uint32_t i, uint32_t *pkt, xpad *o, int guide) {
+-    if (i > 3) return 160; @autoreleasepool { NSArray *a = [GCController controllers]; GCExtendedGamepad *g = nil; uint32_t k = 0;
++    if (i > 3) return 160; w64_pad_asked = 1; @autoreleasepool { NSArray *a = [GCController controllers]; GCExtendedGamepad *g = nil; uint32_t k = 0;
+         for (GCController *c in a) if (c.extendedGamepad && k++ == i) { g = c.extendedGamepad; break; }
+-        if (!g) return 1167; static xpad last[4]; static uint32_t n[4]; xpad p; memset(&p, 0, sizeof p);
++        if (!g) return 1167; w64_pad_read[i] = CFAbsoluteTimeGetCurrent(); static xpad last[4]; static uint32_t n[4]; xpad p; memset(&p, 0, sizeof p);
+         p.b = (g.dpad.up.pressed ? 1 : 0) | (g.dpad.down.pressed ? 2 : 0) | (g.dpad.left.pressed ? 4 : 0) | (g.dpad.right.pressed ? 8 : 0) | (g.buttonMenu.pressed ? 16 : 0) | (g.buttonOptions.pressed ? 32 : 0) | (g.leftThumbstickButton.pressed ? 64 : 0) | (g.rightThumbstickButton.pressed ? 128 : 0)
+             | (g.leftShoulder.pressed ? 0x100 : 0) | (g.rightShoulder.pressed ? 0x200 : 0) | (g.buttonA.pressed ? 0x1000 : 0) | (g.buttonB.pressed ? 0x2000 : 0) | (g.buttonX.pressed ? 0x4000 : 0) | (g.buttonY.pressed ? 0x8000 : 0);
+         if (guide && g.buttonHome.pressed) p.b |= 0x400;
+@@ -188,11 +190,12 @@ static void srcmix(xa *x, voice *v) {
      if (any && !v->dead) vsend(v, out, QN); if (!v->dead) vcb(x, v, 1, 0); }
  static int bystage(const void *a, const void *b) { return (int)(*(voice **)a)->stage - (int)(*(voice **)b)->stage; }
  static void ecb(xa *x, int s) { for (int i = 0; i < 4; i++) if (x->ecb[i]) { void **vt = *(void ***)x->ecb[i]; void *o = x->ecb[i]; pthread_mutex_unlock(&x->m); ((H void (*)(void *))A64_FN(vt[s]))(o); pthread_mutex_lock(&x->m); } }
@@ -859,7 +928,7 @@ index c00484b..0c8e02e 100644
  #define LK(x) pthread_mutex_lock(&(x)->m)
  #define UL(x) pthread_mutex_unlock(&(x)->m)
  static voice *newv(xa *x, int kind, uint32_t ch, uint32_t rate) { voice *v = 0; for (int i = 0; i < g_ndead; i++) if (g_dead[i]->x == x && x->pass - g_dead[i]->died > 200) { v = g_dead[i]; g_dead[i] = g_dead[--g_ndead]; break; } if (!v) v = malloc(sizeof *v); memset(v, 0, sizeof *v); v->x = x; v->kind = kind; v->ch = ch < 1 ? 1 : ch > 8 ? 8 : ch; v->rate = rate; v->vol = v->ratio = v->ff = v->fq = 1; for (int i = 0; i < 16; i++) v->chv[i] = 1; v->pos = -1; if (x->nv < MAXV) x->v[x->nv++] = v; return v; }
-@@ -258,7 +259,9 @@ static void srcmix(xa *x, voice *v) {
+@@ -258,7 +261,9 @@ static void srcmix(xa *x, voice *v) {
  static H uint32_t fx_make(void **o) { *o = mk(fx_vt, sizeof(com)); return 0; }
  static H uint32_t fx_make2(const void *clsid, void **o, const void *d, uint32_t n) { *o = mk(fx_vt, sizeof(com)); return 0; }
  #define XD(DL, i) NAT(DL, "XAudio2Create", xa_create, a##i) NAT(DL, "XAudio2CreateWithVersionInfo", xa_create, b##i) NAT(DL, "#1", xa_create, c##i) NAT(DL, "CreateAudioReverb", fx_make, d##i) NAT(DL, "CreateAudioVolumeMeter", fx_make, e##i) NAT(DL, "CreateFX", fx_make2, f##i) NAT(DL, "X3DAudioInitialize", x3_init, g##i) NAT(DL, "X3DAudioCalculate", x3_calc, h##i)
@@ -1262,6 +1331,103 @@ index 0000000..24d0f62
 +#define SSP(d) NO(d, AcceptSecurityContext, 0, 0x80090302u) NO(d, CompleteAuthToken, 0, 0x80090302u) NO(d, DecryptMessage, 0, 0x80090302u) NO(d, EncryptMessage, 0, 0x80090302u) NO(d, InitializeSecurityContextA, 0, 0x80090302u) NO(d, InitializeSecurityContextW, 0, 0x80090302u) NO(d, QueryContextAttributesW, 0, 0x80090302u) \
 +    NO(d, DeleteSecurityContext, 0, 0) NO(d, FreeContextBuffer, 0, 0) NO(d, FreeCredentialsHandle, 0, 0)
 +SSP(secur32) SSP(sspicli)
+diff --git a/w64/gap5.c b/w64/gap5.c
+new file mode 100644
+index 0000000..9775f8b
+--- /dev/null
++++ b/w64/gap5.c
+@@ -0,0 +1,91 @@
++/* Windows functions the older games of Halo: The Master Chief Collection import (Halo 1 and 2, 2 Anniversary's multiplayer, 4)
++   that Halo 3 did not. Where the Mac has no such thing the call fails with the Windows code for that. */
++#include "w64.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++void *w64_native_fn(const char *, const char *);
++static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
++#define H WINAPI64
++#define FN(r, dll, n, ...) ((H r (*)(__VA_ARGS__))w64_native_fn(dll, n))
++#define C(n, r, ...) W64(msvcrt, n, r, __VA_ARGS__)
++#define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
++#define U(n, r, ...) W64(user32, n, r, __VA_ARGS__)
++#define A(n, r, ...) W64(advapi32, n, r, __VA_ARGS__)
++typedef __builtin_ms_va_list mva;
++static int wl(const uint16_t *s) { int n = 0; while (s[n]) n++; return n; }
++
++/* ---- the C runtime */
++C(_itow, uint16_t *, int32_t v, uint16_t *o, int r) { char t[40]; int neg = r == 10 && v < 0, k = 0, n = 0; if (!o || r < 2 || r > 36) return o; uint32_t u = neg ? 0u - (uint32_t)v : (uint32_t)v; do { t[k++] = "0123456789abcdefghijklmnopqrstuvwxyz"[u % (unsigned)r]; u /= (unsigned)r; } while (u); if (neg) o[n++] = '-'; while (k) o[n++] = (uint8_t)t[--k]; o[n] = 0; return o; }
++C(wcstok, uint16_t *, uint16_t *s, const uint16_t *d, uint16_t **c) { static _Thread_local uint16_t *k; return FN(uint16_t *, "msvcrt.dll", "wcstok_s", uint16_t *, const uint16_t *, uint16_t **)(s, d, c ? c : &k); }
++C(fgetws, uint16_t *, uint16_t *o, int n, void *f) { H uint16_t (*g)(void *) = w64_native_fn("msvcrt.dll", "fgetwc"); int k = 0; if (!o || n < 1) return 0; while (k + 1 < n) { uint16_t c = g(f); if (c == 0xffff) break; o[k++] = c; if (c == '\n') break; } if (!k && n > 1) return 0; o[k] = 0; return o; }
++C(_wfdopen, void *, int d, const uint16_t *m) { char b[16]; int i = 0; for (; m[i] && i < 15; i++) b[i] = (char)m[i]; b[i] = 0; return FN(void *, "msvcrt.dll", "_fdopen", int, const char *)(d, b); }
++C(__stdio_common_vfprintf_s, int, uint64_t o, void *f, const char *s, void *l, mva ap) { return FN(int, "msvcrt.dll", "__stdio_common_vfprintf", uint64_t, void *, const char *, void *, mva)(o, f, s, l, ap); }
++C(__stdio_common_vfwprintf_s, int, uint64_t o, void *f, const uint16_t *s, void *l, mva ap) { return FN(int, "msvcrt.dll", "__stdio_common_vfwprintf", uint64_t, void *, const uint16_t *, void *, mva)(o, f, s, l, ap); }
++static uint16_t *wide26(const char *b) { static _Thread_local uint16_t o[32]; int i = 0; for (; b[i] && i < 31; i++) o[i] = (uint8_t)b[i]; o[i] = 0; return o; }
++C(_wctime64, uint16_t *, const int64_t *t) { char b[32]; time_t x; if (!t || *t < 0) return 0; x = (time_t)*t; return ctime_r(&x, b) ? wide26(b) : 0; }
++C(_wasctime, uint16_t *, const int32_t *t) { char b[32]; struct tm m = {0}; if (!t) return 0; m.tm_sec = t[0]; m.tm_min = t[1]; m.tm_hour = t[2]; m.tm_mday = t[3]; m.tm_mon = t[4]; m.tm_year = t[5]; m.tm_wday = t[6]; m.tm_yday = t[7]; if (m.tm_mon < 0 || m.tm_mon > 11 || m.tm_wday < 0 || m.tm_wday > 6) return 0; return asctime_r(&m, b) ? wide26(b) : 0; }
++
++/* ---- KERNEL32 */
++/* date and time by a Windows format (d M y, h H m s t; text in single quotes), or US English's own when none is given */
++static int fmt(int date, uint32_t f, const uint16_t *st, const uint16_t *fm, char *o) {
++    static const char *const D[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}, *const M[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
++    int y, mo, d, h, mi, s; if (st) { y = st[0]; mo = st[1]; d = st[3]; h = st[4]; mi = st[5]; s = st[6]; } else { time_t t = time(0); struct tm m; localtime_r(&t, &m); y = m.tm_year + 1900; mo = m.tm_mon + 1; d = m.tm_mday; h = m.tm_hour; mi = m.tm_min; s = m.tm_sec; }
++    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) { if (date ? mo < 1 || mo > 12 || d < 1 || d > 31 : h > 23 || mi > 59 || s > 59) return -1; }
++    static const int k0[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4}; int wy = mo < 3 ? y - 1 : y, wd = mo >= 1 && mo <= 12 ? (wy + wy / 4 - wy / 100 + wy / 400 + k0[mo - 1] + d) % 7 : 0;   /* the day of the week, from the date: Windows does not trust the field */
++    uint16_t df[64]; if (!fm) { const char *q = date ? (f & 2 ? "dddd, MMMM d, yyyy" : f & 8 ? "MMMM yyyy" : "M/d/yyyy") : f & 8 ? (f & 1 ? "H" : f & 2 ? "H:mm" : "H:mm:ss") : f & 1 ? "h tt" : f & 2 ? "h:mm tt" : "h:mm:ss tt"; int i = 0; for (; q[i]; i++) df[i] = (uint8_t)q[i]; df[i] = 0; fm = df; }
++    int n = 0;
++#define P(...) n += snprintf(o + n, (size_t)(256 - n), __VA_ARGS__); if (n > 255) return -1
++    while (*fm) { uint16_t c = *fm; if (c == '\'') { fm++; for (; *fm; fm++) { if (*fm == '\'') { if (fm[1] != '\'') { fm++; break; } fm++; } P("%c", *fm < 256 ? (char)*fm : '?'); } continue; }
++        int r = 1; while (fm[r] == c) r++; fm += r; int two = r > 1;
++        if (date && c == 'd') { if (r > 2) { P("%.*s", r == 3 ? 3 : 99, D[wd]); } else { P(two ? "%02d" : "%d", d); } }
++        else if (date && c == 'M') { if (r > 2) { P("%.*s", r == 3 ? 3 : 99, M[mo - 1]); } else { P(two ? "%02d" : "%d", mo); } }
++        else if (date && c == 'y') { if (r > 2) { P("%04d", y); } else { P(two ? "%02d" : "%d", y % 100); } }
++        else if (date && c == 'g') { P("A.D."); }
++        else if (!date && c == 'h') { P(two ? "%02d" : "%d", h % 12 ? h % 12 : 12); } else if (!date && c == 'H') { P(two ? "%02d" : "%d", h); }
++        else if (!date && c == 'm') { P(two ? "%02d" : "%d", mi); } else if (!date && c == 's') { P(two ? "%02d" : "%d", s); }
++        else if (!date && c == 't') { P("%s", two ? h < 12 ? "AM" : "PM" : h < 12 ? "A" : "P"); }
++        else while (r--) { P("%c", c < 256 ? (char)c : '?'); } }
++#undef P
++    return n + 1; }
++static int dt(int date, uint32_t f, const uint16_t *st, const uint16_t *fm, void *o, int n, int wide) {
++    char b[256]; b[0] = 0; int k = fmt(date, f, st, fm, b); if (k < 0) { err(87); return 0; } if (!n) return k; if (k > n || !o) { err(122); return 0; } for (int i = 0; i < k; i++) if (wide) ((uint16_t *)o)[i] = (uint8_t)b[i]; else ((char *)o)[i] = b[i]; return k; }
++static const uint16_t *wf(const char *s, uint16_t *b) { int i = 0; if (!s) return 0; for (; s[i] && i < 127; i++) b[i] = (uint8_t)s[i]; b[i] = 0; return b; }
++K(GetDateFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { return dt(1, f, st, fm, o, n, 1); }
++K(GetTimeFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { return dt(0, f, st, fm, o, n, 1); }
++K(GetDateFormatA, int, uint32_t l, uint32_t f, const uint16_t *st, const char *fm, char *o, int n) { uint16_t b[128]; return dt(1, f, st, wf(fm, b), o, n, 0); }
++K(GetTimeFormatA, int, uint32_t l, uint32_t f, const uint16_t *st, const char *fm, char *o, int n) { uint16_t b[128]; return dt(0, f, st, wf(fm, b), o, n, 0); }
++K(FindFirstFileExA, uint64_t, const char *n, int l, void *o, int s, void *f, uint32_t fl) { return FN(uint64_t, "KERNEL32.dll", "FindFirstFileA", const char *, void *)(n, o); }
++/* win.ini, which a Mac does not have: always the caller's default */
++K(GetProfileStringA, uint32_t, const char *s, const char *k, const char *d, char *o, uint32_t n) { uint32_t i = 0; if (!o || !n) return 0; if (d) for (; d[i] && i + 1 < n; i++) o[i] = d[i]; o[i] = 0; return i; }
++K(OpenFile, int32_t, const char *n, uint8_t *o, uint32_t fl) { if (o) { o[2] = 50; o[3] = 0; } err(50); return -1; }   /* 16-bit Windows' file call */
++
++/* ---- user32 */
++U(CharLowerBuffA, uint32_t, char *s, uint32_t n) { for (uint32_t i = 0; i < n; i++) if (s[i] >= 'A' && s[i] <= 'Z') s[i] += 32; return n; }
++U(SwitchToThisWindow, void, void *w, int alt) { H int (*f)(void *) = w64_native_fn("user32.dll", "SetForegroundWindow"); if (f) f(w); }
++typedef struct { uint32_t size, flags; void *active, *focus, *capture, *menu, *move, *caret; int32_t rc[4]; } guiinfo;   /* GUITHREADINFO, 72 bytes */
++U(GetGUIThreadInfo, int, uint32_t tid, guiinfo *o) { if (!o || o->size != sizeof *o) { err(87); return 0; } memset((char *)o + 4, 0, sizeof *o - 4);
++    H void *(*a)(void) = w64_native_fn("user32.dll", tid ? "GetActiveWindow" : "GetForegroundWindow"), *(*f)(void) = w64_native_fn("user32.dll", "GetFocus"), *(*c)(void) = w64_native_fn("user32.dll", "GetCapture"); if (a) o->active = a(); if (f) o->focus = f(); if (c) o->capture = c(); return 1; }
++
++/* ---- the rest: nothing on a Mac answers these */
++A(InitializeAcl, int, uint8_t *a, uint32_t n, uint32_t rev) { if (!a || n < 8 || n > 0xffff || rev < 2 || rev > 4) { err(87); return 0; } memset(a, 0, 8); a[0] = (uint8_t)rev; a[2] = (uint8_t)n; a[3] = (uint8_t)(n >> 8); return 1; }
++A(IsValidSecurityDescriptor, int, const uint8_t *d) { return d && d[0] == 1; }
++A(AddAccessAllowedAce, int, void *a, uint32_t rev, uint32_t mask, void *sid) { err(50); return 0; }
++A(LookupAccountNameA, int, const char *s, const char *n, void *sid, uint32_t *ns, char *d, uint32_t *nd, uint32_t *use) { err(1332); return 0; }   /* no such account */
++A(SetSecurityDescriptorSacl, int, void *d, int p, void *a, int def) { err(50); return 0; }
++A(SetFileSecurityA, int, const char *f, uint32_t i, void *d) { err(50); return 0; }
++W64(shell32, SHBrowseForFolderA, void *, void *b) { return 0; }   /* as if the person had cancelled */
++W64(shell32, SHGetPathFromIDListA, int, const void *l, char *o) { if (o) *o = 0; return 0; }
++W64(winmm, mciSendCommandA, uint32_t, uint32_t id, uint32_t m, uint64_t a, uint64_t b) { return 266; }   /* MCIERR_DEVICE_NOT_INSTALLED */
++W64(winmm, waveOutGetID, uint32_t, void *h, uint32_t *o) { if (!o) return 11; *o = 0; return 0; }   /* there is one device */
++W64(WININET, InternetQueryOptionA, int, void *h, uint32_t o, void *b, uint32_t *n) { err(12018); return 0; }
++W64(gdi32, D3DKMTQueryStatistics, uint32_t, void *q) { return 0xc00000bbu; }   /* STATUS_NOT_SUPPORTED */
++/* Havok (in Reach, 4, 2 and 1) takes these by name and calls them without looking whether it got them. There are no Windows symbols here. */
++W64(dbghelp, SymInitialize, int, void *p, const char *path, int all) { err(50); return 0; }
++W64(dbghelp, SymGetSymFromAddr, int, void *p, uint32_t a, uint32_t *d, void *s) { err(487); return 0; }
++W64(dbghelp, UnDecorateSymbolName, uint32_t, const char *s, char *o, uint32_t n, uint32_t f) {   /* the name as it is, which Windows also gives for one it cannot read */
++    if (!s || !o || !n) { err(87); return 0; } uint32_t k = 0; for (; k + 1 < n && s[k]; k++) o[k] = s[k]; o[k] = 0; return k; }
++W64(ws2_32, WSAAccept, uint64_t, uint64_t s, void *a, int *n, void *cond, uint64_t data) {   /* without the program's own yes or no, which no game here uses */
++    H uint64_t (*f)(uint64_t, void *, int *) = (H uint64_t (*)(uint64_t, void *, int *))w64_native_fn("ws2_32.dll", "accept");
++    if (cond || !f) { ((H void (*)(int))w64_native_fn("ws2_32.dll", "WSASetLastError"))(10045); return ~0ull; } return f(s, a, n); }
 diff --git a/w64/k32.c b/w64/k32.c
 index d5ff172..4efb8ac 100644
 --- a/w64/k32.c
@@ -1447,9 +1613,18 @@ index d628b9b..82eaf7f 100644
  /* the same lookup for a fault report: every pointer is checked readable first (a pipe write fails instead of faulting) */
  static int mod_readable(const void *p, size_t n) { int f[2]; if (pipe(f)) return 0; int ok = write(f[1], p, n) == (ssize_t)n; close(f[0]); close(f[1]); return ok; }
 diff --git a/w64/menu.h b/w64/menu.h
-index 90928f7..47c8ef6 100644
+index 90928f7..55da42e 100644
 --- a/w64/menu.h
 +++ b/w64/menu.h
+@@ -31,7 +31,7 @@ U(LookupIconIdFromDirectoryEx, int, const uint8_t *g, int ic, int x, int y, uint
+ W64(shell32, ExtractIconExW, uint32_t, const uint16_t *f, int i, void **l, void **s, uint32_t n) { return 0; }
+ /* ---- cursors */
+ static void *g_curs = (void *)32512;
+-U(SetCursor, void *, void *c) { void *o = g_curs; if (c == o) return o; g_curs = c; uint64_t k = (uint64_t)c; if (!k || k > 0x10000) k = 32512; on_main(^{ NSCursor *q = k == 32513 ? [NSCursor IBeamCursor] : k == 32515 ? [NSCursor crosshairCursor] : k == 32649 ? [NSCursor pointingHandCursor] : k == 32644 ? [NSCursor resizeLeftRightCursor] : k == 32645 ? [NSCursor resizeUpDownCursor] : k == 32648 ? [NSCursor operationNotAllowedCursor] : k == 32646 ? [NSCursor openHandCursor] : [NSCursor arrowCursor]; [q set]; }); return o; }
++U(SetCursor, void *, void *c) { void *o = g_curs; if (c == o) return o; g_curs = c; g_nocur = !c; uint64_t k = (uint64_t)c; if (!k || k > 0x10000) k = 32512; on_main(^{ NSCursor *q = k == 32513 ? [NSCursor IBeamCursor] : k == 32515 ? [NSCursor crosshairCursor] : k == 32649 ? [NSCursor pointingHandCursor] : k == 32644 ? [NSCursor resizeLeftRightCursor] : k == 32645 ? [NSCursor resizeUpDownCursor] : k == 32648 ? [NSCursor operationNotAllowedCursor] : k == 32646 ? [NSCursor openHandCursor] : [NSCursor arrowCursor]; [q set]; mouse_apply(); }); return o; }
+ U(GetCursor, void *, void) { return g_curs; }
+ U(LoadCursorW, void *, void *m, const uint16_t *n) { return !m && (uint64_t)n < 0x10000 ? (void *)n : (void *)32512; }
+ U(LoadCursorA, void *, void *m, const char *n) { return !m && (uint64_t)n < 0x10000 ? (void *)n : (void *)32512; }
 @@ -284,5 +284,7 @@ CM fd_qi(fdlg *f, const uint32_t *i, void **o) { if (i[0] == 0xe6fdd21a || i[0]
  CM fd_show(fdlg *f, void *w) { f->res = filepanel(f->save, (f->opt & 0x200) != 0, (f->opt & 0x20) != 0, f->title, f->dir, f->name); return f->res.count ? 0 : 0x800704c7u; } CM fd_sopt(fdlg *f, uint32_t o) { f->opt = o; return 0; } CM fd_gopt(fdlg *f, uint32_t *o) { *o = f->opt; return 0; } CM fd_folder(fdlg *f, sitem *s) { uint16_t *q = fromns(s->p); f->dir = [macdir(q) retain]; free(q); return 0; } CM fd_sname(fdlg *f, const uint16_t *s) { f->name = [ns(s) retain]; return 0; } CM fd_gname(fdlg *f, uint16_t **o) { NSString *n = f->res.count ? [[f->res[0] componentsSeparatedByString:@"\\"] lastObject] : f->name ? f->name : @""; *o = fromns(n); return 0; } CM fd_title(fdlg *f, const uint16_t *s) { f->title = [ns(s) retain]; return 0; } CM fd_res(fdlg *f, void **o) { if (!f->res.count) { *o = 0; return 0x80004005u; } *o = mksi(f->res[0]); return 0; } CM fd_ress(fdlg *f, void **o) { if (!g_arv[0]) { for (int i = 0; i < 16; i++) g_arv[i] = c_ni; void *v[3] = {si_qi, si_add, si_rel}; memcpy(g_arv, v, sizeof v); g_arv[7] = ar_cnt; g_arv[8] = ar_at; } sarr *s = calloc(1, sizeof *s); s->v = g_arv; s->ref = 1; s->a = f->res; *o = s; return f->res.count ? 0 : 0x80004005u; } CM fd_gft(fdlg *f, uint32_t *o) { *o = 1; return 0; } CM fd_gfold(fdlg *f, void **o) { *o = mksi(f->dir ? winpath(f->dir.path) : winpath(NSHomeDirectory())); return 0; } CM fd_adv(fdlg *f, void *e, uint32_t *c) { *c = 1; return 0; }
  CM fc_qi(void **s, void *i, void **o) { *o = (uint8_t *)s - offsetof(fdlg, v2); return 0; } CM fc_chk(void *s, uint32_t id, int *o) { *o = 0; return 0; } CM fc_sel(void *s, uint32_t id, uint32_t *o) { *o = 0; return 0; }
@@ -1460,10 +1635,19 @@ index 90928f7..47c8ef6 100644
 +    { void *w64_game_object(const uint32_t *); if ((*p = w64_game_object(c))) return 0; } if (trace()) fprintf(stderr, "w64: no object %08x\n", c[0]); return 0x80040154u; }
  W64(shell32, SHCreateItemFromParsingName, uint32_t, const uint16_t *s, void *b, void *i, void **o) { *o = mksi(ns(s)); return 0; }
 diff --git a/w64/more.m b/w64/more.m
-index 55a0dd3..ae4aa72 100644
+index 55a0dd3..e4f4920 100644
 --- a/w64/more.m
 +++ b/w64/more.m
-@@ -53,7 +53,7 @@
+@@ -35,8 +35,6 @@
+ K(GetThreadLocale, uint32_t, void) { return 0x409; }
+ K(EnumSystemLocalesW, int, WINAPI64 int (*f)(const uint16_t *), uint32_t fl) { static const uint16_t l[] = {'0','0','0','0','0','4','0','9',0}; GCALL(int, f, 1, l); return 1; }   /* GCALL: a 32-bit program's procedure too */
+ K(DosDateTimeToFileTime, int, uint16_t d, uint16_t t, uint64_t *o) { struct tm m = {0}; m.tm_year = (d >> 9) + 80; m.tm_mon = ((d >> 5) & 15) - 1; m.tm_mday = d & 31; m.tm_hour = t >> 11; m.tm_min = (t >> 5) & 63; m.tm_sec = (t & 31) * 2; *o = ((uint64_t)timegm(&m) + 11644473600ull) * 10000000ull; return 1; }
+-K(GetDateFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { char b[32]; time_t t = time(0); struct tm m; localtime_r(&t, &m); int y = m.tm_year + 1900, mo = m.tm_mon + 1, d = m.tm_mday; if (st) { y = st[0]; mo = st[1]; d = st[3]; } int k = snprintf(b, 32, "%d/%d/%d", mo, d, y) + 1; if (n) for (int i = 0; i < k && i < n; i++) o[i] = b[i]; return k; }
+-K(GetTimeFormatW, int, uint32_t l, uint32_t f, const uint16_t *st, const uint16_t *fm, uint16_t *o, int n) { char b[32]; time_t t = time(0); struct tm m; localtime_r(&t, &m); int h = m.tm_hour, mi = m.tm_min, s = m.tm_sec; if (st) { h = st[4]; mi = st[5]; s = st[6]; } int k = snprintf(b, 32, "%d:%02d:%02d %s", h % 12 ? h % 12 : 12, mi, s, h < 12 ? "AM" : "PM") + 1; if (n) for (int i = 0; i < k && i < n; i++) o[i] = b[i]; return k; }
+ K(GetLogicalDriveStringsW, uint32_t, uint32_t n, uint16_t *o) { static const uint16_t s[] = {'C', ':', '\\', 0, 0}; if (n >= 5) memcpy(o, s, 10); return n >= 5 ? 4 : 5; }
+ K(GetDriveTypeA, uint32_t, const char *n) { return 3; }
+ K(QueryDosDeviceW, uint32_t, void *a, void *b, uint32_t n) { err(2); return 0; }
+@@ -53,7 +51,7 @@
  NO(winmm, midiOutOpen, 0, 2) NO(winmm, midiStreamOpen, 0, 2) NO(winmm, midiOutGetDevCapsA, 0, 2) NO(winmm, midiOutGetDevCapsW, 0, 2) NO(winmm, timeSetEvent, 0, 0) NO(winmm, timeKillEvent, 0, 97)
  NO(winmm, midiOutClose, 0, 5) NO(winmm, midiOutReset, 0, 5) NO(winmm, midiOutShortMsg, 0, 5) NO(winmm, midiOutLongMsg, 0, 5) NO(winmm, midiOutPrepareHeader, 0, 5) NO(winmm, midiOutUnprepareHeader, 0, 5) NO(winmm, midiStreamClose, 0, 5) NO(winmm, midiStreamStop, 0, 5)
  NO(imm32, ImmNotifyIME, 0, 0) NO(imm32, ImmSetCompositionWindow, 0, 0) NO(imm32, ImmSetCandidateWindow, 0, 0) NO(imm32, ImmGetCompositionStringW, 0, 0) NO(imm32, ImmSetCompositionStringW, 0, 0) NO(imm32, ImmGetCandidateListW, 0, 0) NO(imm32, ImmGetProperty, 0, 0)
@@ -1472,7 +1656,7 @@ index 55a0dd3..ae4aa72 100644
  NO(dbghelp, StackWalk64, 0, 0) NO(dbghelp, SymFromAddr, 487, 0) NO(dbghelp, SymFunctionTableAccess64, 0, 0) NO(dbghelp, SymGetLineFromAddr64, 487, 0) NO(dbghelp, SymGetModuleBase64, 0, 0) NO(avrt, AvSetMmThreadCharacteristicsW, 1552, 0) NO(avrt, AvRevertMmThreadCharacteristics, 6, 0)
  NO(shell32, DragFinish, 0, 0) NO(shell32, DragQueryFileW, 0, 0) NO(shell32, SHAddToRecentDocs, 0, 0)
  /* palettes: a 32-bit screen has none */
-@@ -205,24 +205,9 @@ static int vnum(const uint16_t *v, double *x, int64_t *i, int *isint) {
+@@ -205,24 +203,9 @@ static int vnum(const uint16_t *v, double *x, int64_t *i, int *isint) {
  __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_ti = {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)ti_dtor}, r_tm = {"msvcrt.dll", "?terminate@@YAXXZ", (void *)cxx_term};
  #endif
  W64(userenv, GetUserProfileDirectoryW, int, void *t, uint16_t *o, uint32_t *n) { static const char p[] = "C:\\daisy"; if (!o || *n < sizeof p) { *n = sizeof p; err(122); return 0; } for (unsigned i = 0; i < sizeof p; i++) o[i] = p[i]; *n = sizeof p; return 1; }
@@ -1726,7 +1910,7 @@ index 73be0f1..f728ded 100644
  WM(waveOutGetNumDevs, uint32_t, void) { return 1; }
  WM(waveOutGetDevCapsW, uint32_t, uint64_t d, uint8_t *o, uint32_t n) { uint8_t c[132] = {0}; n2w("Mac sound", (uint16_t *)(c + 8), 32); uint32_t f = 0xfffff; memcpy(c + 72, &f, 4); c[76] = 2; memcpy(o, c, n < 132 ? n : 132); return 0; }
 diff --git a/w64/user32.m b/w64/user32.m
-index 10a223e..400a93b 100644
+index 10a223e..fea23a0 100644
 --- a/w64/user32.m
 +++ b/w64/user32.m
 @@ -17,6 +17,7 @@
@@ -1785,34 +1969,53 @@ index 10a223e..400a93b 100644
  /* W64_CLICK="secs:x,y secs:x,y": clicks in the window's client area, for test runs */
  static void autoclick(void) { static const char *c; static int init; static double t0; if (!init) { init = 1; c = getenv("W64_CLICK"); t0 = CFAbsoluteTimeGetCurrent(); } if (!c || !*c) return;
      int s, x, y, n = 0; if (sscanf(c, "%d:%d,%d %n", &s, &x, &y, &n) != 3) { c = 0; return; } double t = CFAbsoluteTimeGetCurrent() - t0; w64win *w = g_focus; if (t < s || !w || !w->win) return; static int st; static double tn; if (t < tn) return;
-@@ -110,8 +128,9 @@ - (void)windowDidMove:(id)n { [self moved]; }
+@@ -109,11 +127,14 @@ - (void)windowDidMove:(id)n { [self moved]; }
+ /* The mouse is the game's only while it is the active app and the player has not reached for Command, as with a Mac
     game: switching away (Cmd-Tab, a click on another app) or holding Command gives the pointer back, and a click in the
     game's window takes it again. Games re-centre the pointer every frame, which otherwise froze it for the whole Mac. */
- static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1;
+-static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1;
++static int g_clip, g_letgo, g_cursor_hidden, g_nocur;   /* g_nocur: SetCursor(NULL), no pointer at all; many games hide it so and never call ShowCursor */
++static static volatile int g_owned = 1;
 +extern int w64_mac_window;   /* websignin.m */
  static void mouse_apply(void) {   /* main thread */
 -    int own = NSApp.isActive && !g_letgo; if (own != g_owned && getenv("W64_TRACE")) fprintf(stderr, "w64: mouse %s\n", own ? "taken by the game" : "given back"); g_owned = own;
 +    int own = NSApp.isActive && !g_letgo && !w64_mac_window; if (own != g_owned && getenv("W64_TRACE")) fprintf(stderr, "w64: mouse %s\n", own ? "taken by the game" : "given back"); g_owned = own;
      CGAssociateMouseAndMouseCursorPosition(!(own && g_clip));
-     int hide = own && g_hide; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
+-    int hide = own && g_hide; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
++    int hide = own && (g_hide || (g_nocur && (g_full || g_clip)));   /* in a window the pointer is seen again outside it, which nothing here would notice */
++    if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; if (getenv("W64_TRACE")) fprintf(stderr, "w64: pointer %s\n", hide ? "hidden" : "shown"); }
  }
-@@ -126,10 +145,13 @@ static void mouse_watch(void) {   /* main thread, once */
+ static void mouse_watch(void) {   /* main thread, once */
+     static int once; if (once) return; once = 1; NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+@@ -125,20 +146,32 @@ static void mouse_watch(void) {   /* main thread, once */
+ #define W64_MOUSE_EVENTS (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | \
      NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | \
      NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel)
++/* Windows tells every window when a controller comes or goes, and games look for one that was not there only then (Unreal, MCC).
++   macOS names the controllers a moment after the program starts, so the first look always missed them. It is said again every
++   2 seconds, at most 20 times, until the program has read the controller. */
++extern volatile int w64_pad_asked; extern volatile double w64_pad_read[4]; int w64_pad_count(void);   /* game.m */
++static void pad_watch(void) { static double next; static int had, left; if (!w64_pad_asked) return; double t = CFAbsoluteTimeGetCurrent(); if (t < next) return; next = t + .25;
++    static double said; int n = w64_pad_count(), unread = 0; if (n != had) { left = 20; said = 0; } for (int i = 0; i < n; i++) unread |= t - w64_pad_read[i] > 1.5;
++    if (n == had && !(unread && left > 0 && t - said >= 2)) return;
++    if (n != had) fprintf(stderr, "w64: controllers: %d\n", n); had = n; left--; said = t;
++    for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->proc && g_w[i]->shown && !g_w[i]->msgonly && !g_w[i]->parent) post(g_w[i], 0x219, 7, 0); }   /* DBT_DEVNODES_CHANGED: the only form without data */
  static void klay_refresh(void);   /* the keyboard layout, read here on the main thread (end of this file) */
 +static void click_log(w64win *w, double x, double y, double H);
  static void events_until(double secs) {   /* Cocoa's events until one comes or secs pass; 0: only those waiting */
      if (!g_main_tid) { g_main_tid = self(); klay_refresh(); } __atomic_store_n(&g_wakeq, 0, __ATOMIC_RELEASE);
 -    @autoreleasepool { autoclick(); mouse_watch(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
 -    while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil; w64win *w = of(e.window); if (!w && !(e.window && (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS))) w = g_focus; int fwd = 1;
-+    @autoreleasepool { autokey(); autoclose(); autoclick(); mouse_watch(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
++    @autoreleasepool { autokey(); autoclose(); autoclick(); mouse_watch(); pad_watch(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
 +    while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil;
 +        if (w64_mac_window) { mouse_apply(); if (e.window && !of(e.window)) { [NSApp sendEvent:e]; continue; } if (!of(NSApp.keyWindow) && NSApp.keyWindow && (NSEventMaskFromType(e.type) & (NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged))) { [NSApp sendEvent:e]; continue; } }   /* what is typed in a window of the Mac's own is not the program's */
 +        w64win *w = of(e.window); if (!w && !(e.window && (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS))) w = g_focus; int fwd = 1;
          if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
              switch (e.type) {
              case NSEventTypeKeyDown: { int cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0, desk = w->kid || w->menu || w->owner; if (cmd && desk && e.keyCode != 12 && e.keyCode != 4) { g_key[0x11] = 0x80; keyev(w, e.keyCode, 1, e.isARepeat); keyev(w, e.keyCode, 0, 0); fwd = 0; } else if (!cmd) { keyev(w, e.keyCode, 1, e.isARepeat); g_chars = e.characters.length ? [e.characters characterAtIndex:0] : 0; if (desk && g_chars >= 32 && g_chars < 0xf700 && g_chars != 127 && !(e.modifierFlags & NSEventModifierFlagControl)) g_typed[e.keyCode & 127] = (uint16_t)g_chars; else g_typed[e.keyCode & 127] = 0; fwd = 0; } break; }
-@@ -138,7 +160,7 @@ static void mouse_watch(void) {   /* main thread, once */
+             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
+-            case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
++            case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide || g_nocur) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
                  { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
              case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
              case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
@@ -1821,7 +2024,7 @@ index 10a223e..400a93b 100644
                  g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
              case NSEventTypeRightMouseDown: g_mx = p.x; g_my = H - p.y; mouse(w, 0x204, 2, 1, 4, 0); break; case NSEventTypeRightMouseUp: mouse(w, 0x205, 2, 0, 8, 0); break; case NSEventTypeOtherMouseDown: mouse(w, 0x207, 4, 1, 0x10, 0); break; case NSEventTypeOtherMouseUp: mouse(w, 0x208, 4, 0, 0x20, 0); break;
              case NSEventTypeScrollWheel: { int d = (int)(e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 12 : e.scrollingDeltaY * 120); g_mx = p.x; g_my = H - p.y; if (d) { mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); if (w64_input_tap) w64_input_tap(3, d, 0); } break; }
-@@ -195,7 +217,13 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
+@@ -195,7 +228,13 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
     the main loop, or the main thread's quit be lost when a worker asked too) */
  static struct { uint32_t tid; int code; } g_quits[64];
  static int quit_take(uint32_t me, int rm, int *code) { for (int i = 0; i < 64; i++) if (g_quits[i].tid == me) { if (code) *code = g_quits[i].code; if (rm) g_quits[i].tid = 0; return 1; } return 0; }   /* under g_m: 1 when this thread has one */
@@ -1836,7 +2039,7 @@ index 10a223e..400a93b 100644
  U(GetAsyncKeyState, int16_t, int k) { pump(0); return g_key[k & 255] ? (int16_t)0x8000 : 0; }
  /* the toggle bit (1) of Caps Lock is the keyboard's own state; Num Lock reads on (a Mac keypad always types digits);
     the others toggle with each press, as Windows keeps them */
-@@ -231,8 +259,8 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
+@@ -231,8 +270,8 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
      default: return 0;
      }
  }
@@ -1847,7 +2050,7 @@ index 10a223e..400a93b 100644
      if (k) { uint16_t v[4] = {g_rawq[i].scan & 0xff, (g_rawq[i].up ? 1 : 0) | (g_rawq[i].scan >> 8 ? 2 : 0), 0, g_rawq[i].vk}; memcpy(o + 24, v, 8); uint32_t m = g_rawq[i].up ? 0x101 : 0x100; memcpy(o + 32, &m, 4); } else { uint16_t f[2] = {g_rawq[i].btn, g_rawq[i].wheel}; memcpy(o + 28, f, 4); memcpy(o + 36, &g_rawq[i].dx, 4); memcpy(o + 40, &g_rawq[i].dy, 4); } return need; }
  /* ---- second group: displays, properties, cursors, clipboard, timers */
  U(EnumDisplayMonitors, int, void *dc, void *clip, WINAPI64 int (*f)(void *, void *, int32_t *, int64_t), int64_t l) { int32_t r[4] = {0, 0, CX1, CY1}; return GCALL(int, f, 4, (void *)0x77, (void *)0, W32_LOW(r, 16), l); }
-@@ -324,7 +352,17 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
+@@ -324,7 +363,17 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
  }
  U(UnhookWindowsHookEx, int, void *h) { uintptr_t k = (uintptr_t)h - 0x4b00; if (k < 64) { pthread_mutex_lock(&g_hkm); g_hk[k].f = 0; pthread_mutex_unlock(&g_hkm); } return 1; }
  U(CallNextHookEx, int64_t, void *h, int c, uint64_t w, int64_t l) { return 0; }
@@ -1866,7 +2069,7 @@ index 10a223e..400a93b 100644
  U(DestroyCursor, int, void *i) { return 1; }
  U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if (f & 2) on_main(^{ w->win.alphaValue = a / 255.0; }); return 1; }
  /* A layered window's whole picture handed over at once (Qt: translucent windows and tool tips; Qt refuses to start
-@@ -892,8 +930,8 @@ static void inject_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t fl) {
+@@ -892,8 +941,8 @@ static void inject_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t fl) {
      if (fl & 1) { if (fl & 0x8000) { NSSize sz = w64_screen(); p[0] = (int32_t)((int64_t)dx * (int64_t)sz.width / 65536); p[1] = (int32_t)((int64_t)dy * (int64_t)sz.height / 65536); } else { p[0] += dx; p[1] += dy; } }
      w64win *w = g_focus; if (!w) return; int32_t q[2] = {p[0], p[1]}; w_user32_ScreenToClient(w, q); int64_t lp = (int64_t)((uint32_t)(uint16_t)q[0] | (uint32_t)(uint16_t)q[1] << 16);
      static const struct { uint32_t f, m, vk, down; } b[] = {{2, 0x201, 1, 1}, {4, 0x202, 1, 0}, {8, 0x204, 2, 1}, {0x10, 0x205, 2, 0}, {0x20, 0x207, 4, 1}, {0x40, 0x208, 4, 0}};
@@ -1877,7 +2080,7 @@ index 10a223e..400a93b 100644
      if (fl & 0x800) post(w, 0x20a, (uint64_t)(uint16_t)(int16_t)data << 16, (int64_t)((uint32_t)(uint16_t)p[0] | (uint32_t)(uint16_t)p[1] << 16)); }
  static uint32_t w64_sendinput(uint32_t n, const uint8_t *in, int size) {
      if (!in || size < 28) { u32err(87); return 0; }
-@@ -903,3 +941,6 @@ static uint32_t w64_sendinput(uint32_t n, const uint8_t *in, int size) {
+@@ -903,3 +952,6 @@ static uint32_t w64_sendinput(uint32_t n, const uint8_t *in, int size) {
      return n; }
  /* a thread that is not one DAISY started (the 32-bit runtime has no such list): taken as running */
  __attribute__((weak)) int w64_tid_state(uint32_t tid) { (void)tid; return -1; }

@@ -1,6 +1,6 @@
 # macMCC: Halo: The Master Chief Collection on Apple silicon Macs
 
-> **Only Halo 3 has been tested so far.** Work on the rest is ongoing, and pull requests are welcome.
+> **Only the first missions of Halo 3 and Halo 3: ODST have been tried so far.** Work on the rest is ongoing, and pull requests are welcome.
 
 Scripts that turn **your own Steam copy** of Halo: The Master Chief Collection (Windows) into a native Mac app. The game's
 x64 code is translated to ARM64 ahead of time, and its Direct3D 11 graphics run on Metal. There is no Wine, no virtual
@@ -14,15 +14,16 @@ build: it contains the game.
 
 ## State
 
-Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), through the menus and into the first mission of Halo 3.
+Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), through the menus and into the first missions of Halo 3 and Halo 3: ODST.
 
 | | |
 |---|---|
 | Halo 3 campaign | Starts and plays; only the beginning has been tried |
-| Other Halo games in the collection | Not tried; `fetch-halo3.sh` leaves them out |
+| Halo 3: ODST campaign | Starts and plays, at about 60 fps on that Mac; only the beginning has been tried |
+| Reach, Halo 4, Halo 2, Halo 2 Anniversary multiplayer, Halo 1 | Translated, and their engines load; no mission tried yet |
 | Keyboard and mouse | Work |
 | Xbox sign-in | Works, in a window showing Microsoft's own page |
-| Controllers | Not tested in a mission |
+| Controllers | Tried with a PS4 controller in Halo 3: ODST; others not tried |
 | Matchmaking | No. The anti-cheat can't run here, so the game is started with its own `-no-eac` switch |
 | Controller rumble, reverb | Missing |
 
@@ -30,7 +31,7 @@ Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), th
 
 - A Mac with Apple silicon, macOS 14 or newer
 - Halo: The Master Chief Collection on Steam, Steam for Mac running and signed in, and the Steam phone app (to sign in to the download by QR code)
-- About 150 GB of free disk space: the game's shared files and Halo 3 are 31 GB, and the build's working files are large
+- About 150 GB of free disk space: the game's shared files and Halo 3 are 31 GB, and the build's working files are large. All the games together are about 156 GB more
 - Apple's command line tools (`xcode-select --install`), and `brew install python cabextract`
 
 ## Build and play
@@ -40,10 +41,14 @@ Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), th
 ./fetch-halo3.sh    # downloads the game from your Steam account
 ./build-mcc.sh      # translates it; the first time took about 25 minutes on an M5 Max
 ./finish-app.sh     # adds the shader tools and signs the app
+./prepare-shaders.sh    # optional: compiles the games' shaders now, so that they don't stop the picture while you play
 ./play.sh
 ```
 
-The first time an effect appears, its shaders are converted, which can cause a short stutter. They are kept after that.
+For the other games, run `./fetch-games.sh odst` (or `reach`, `halo4`, `halo2`, `h2a`, `halo1`, `all`), then build, finish and prepare
+the shaders again. Translating all of them the first time took 20 to 40 minutes on an M5 Max.
+
+If the Keychain asks for the Xbox sign-in again after every build, sign the app with a certificate of your own: see `finish-app.sh`.
 
 ## Your accounts
 
@@ -54,7 +59,7 @@ The first time an effect appears, its shaders are converted, which can cause a s
 
 ## Contributing
 
-Pull requests are welcome, and so are issues. Most useful now: later Halo 3 missions, the other Halo games, controllers, and
+Pull requests are welcome, and so are issues. Most useful now: later missions of Halo 3 and ODST, the other Halo games, controllers, and
 other Macs. In an issue, say which Mac and macOS you have, what you did, and the last lines of `build/play.log` (read them
 first). Never attach game files or a converted app.
 

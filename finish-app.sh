@@ -12,4 +12,7 @@ printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/
 cp "$X/bin/hlslc" "$A/Helpers/hlslc"; cp "$X/kit/sc/bin/conv12" "$X/kit/sc/bin/dxbc2dxil" "$A/Helpers/" ; cp "$X/kit/sc/lib/libmetalirconverter.dylib" "$A/Frameworks/"
 chmod 755 "$A/Helpers/"*; install_name_tool -add_rpath @executable_path/../Frameworks "$A/Helpers/conv12" 2>/dev/null || true
 for f in "$A/Helpers/"* "$A/Frameworks/libmetalirconverter.dylib"; do codesign -s - -f "$f" 2>/dev/null; done
-codesign -s - -f "$PWD/build/mcc/mcc.app" && codesign -v "$PWD/build/mcc/mcc.app" && echo "app ready"
+# The Keychain's "Always Allow" holds for one exact build of an app that is not signed with a certificate. To keep it across builds, put the
+# number of a signing certificate of yours (from: security find-identity -v -p codesigning) in build/sign-id, which git leaves out.
+I=$(cat build/sign-id 2>/dev/null || echo -)
+codesign -s "$I" --timestamp=none -f "$PWD/build/mcc/mcc.app" && codesign -v "$PWD/build/mcc/mcc.app" && echo "app ready"

@@ -21,7 +21,8 @@ Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), th
 | Halo 3 campaign | Starts and plays; only the beginning has been tried |
 | Halo 3: ODST campaign | Starts and plays, at about 60 fps on that Mac; only the beginning has been tried |
 | Halo: Reach campaign | Playable, mostly at 50 to 60 fps on that Mac, with some stutters; only the beginning has been tried |
-| Halo 4, Halo 2, Halo 2 Anniversary multiplayer, Halo 1 | Translated, and their engines load; no mission tried yet |
+| Halo 4 campaign | Not playable yet: one run showed the opening cutscene and about 10 seconds of the first mission, others crashed or stayed black; a fix for the cause found is in, but not tried in the game yet |
+| Halo 2, Halo 2 Anniversary multiplayer, Halo 1 | Translated, and their engines load; no mission tried yet |
 | Keyboard and mouse | Work |
 | Xbox sign-in | Works, in a window showing Microsoft's own page |
 | Controllers | Tried with a PS4 controller in Halo 3: ODST; others not tried |

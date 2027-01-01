@@ -12,6 +12,7 @@ export W64_KEYCHAIN="Halo MCC Xbox sign-in" PE2_INPUTLOG=1   # the log also gets
 mkdir -p build/cap; rm -f build/cap/go; export W64_CAPTURE="$PWD/build/cap"   # one frame is saved there when capture.sh asks (pictures of the game only)
 # ./play.sh glow: records a frame by itself when something is far too bright (build/cap/glow1...; the game stops for a moment, at most 8 times)
 # ./play.sh debug: also notes each file and Steam call (names only), and what the game waits for when it is stuck; ./play.sh oldwait: threads wait the old, slower way
+[ -f build/peek ] && export W64_PEEK="$(grep -v '^#' build/peek | tr '\n' '|')" W64_PEEK_FILE="$PWD/build/crash-memory.bin" W64_PEEK_EVERY=5 W64_NEAR_LOG=halo4.dll+111a588   # what a crash report prints of the game's memory (seh.c)
 for a in "$@"; do case "$a" in debug) export DAISY_STEAM_TRACE=1 W64_FTRACE=1 W64_HANGLOG=1;; oldwait) export W64_WAKEALL=1;; glow) rm -rf build/cap/glow[0-9]*; export W64_GLOW=0.15;; *) echo "unknown option: $a"; exit 1;; esac; done
 echo "Starting; the window comes up in a few seconds."
 # Steam can be half closed: its process is still there, but it answers no program. The game then waits up to 90 s without a window.

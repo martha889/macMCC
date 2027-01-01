@@ -10,4 +10,10 @@ up && { echo "The game is already running."; exit 1; }
 # keeps the Xbox sign-in in this Mac's Keychain under this name; ./forget-signin.sh removes it
 export W64_KEYCHAIN="Halo MCC Xbox sign-in" PE2_INPUTLOG=1   # the log also gets where each click landed
 mkdir -p build/cap; rm -f build/cap/go; export W64_CAPTURE="$PWD/build/cap"   # one frame is saved there when capture.sh asks (pictures of the game only)
+# ./play.sh glow: records a frame by itself when something is far too bright (build/cap/glow1...; the game stops for a moment, at most 8 times)
+# ./play.sh debug: also notes each file and Steam call (names only), and what the game waits for when it is stuck; ./play.sh oldwait: threads wait the old, slower way
+for a in "$@"; do case "$a" in debug) export DAISY_STEAM_TRACE=1 W64_FTRACE=1 W64_HANGLOG=1;; oldwait) export W64_WAKEALL=1;; glow) rm -rf build/cap/glow[0-9]*; export W64_GLOW=0.15;; *) echo "unknown option: $a"; exit 1;; esac; done
+echo "Starting; the window comes up in a few seconds."
+# Steam can be half closed: its process is still there, but it answers no program. The game then waits up to 90 s without a window.
+( for i in $(seq 40); do sleep 1; grep -aq "Steam for Mac is ready" build/play.log 2>/dev/null && exit; [ $i -ge 12 ] && grep -aq "Steam for Mac is not running" build/play.log 2>/dev/null && { echo "Steam is open but doesn't answer. Force quit the game and Steam, open Steam again, wait until it is signed in, then run this again."; exit; }; done ) &
 LOG=build/play.log W64_HTTP=1 exec ./run-mcc.sh

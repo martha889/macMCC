@@ -11,6 +11,10 @@ for fn in sys.argv[1:]:
                 v=[h2f(x) for x in struct.unpack('<%dH'%(4*w),q)]
                 for c in range(4): ch[c]+=v[c::4]
                 q=bytes(0 if x!=x else max(0,min(255,int(max(x,0)**.4545*255))) if x<1e9 else 255 for x in v)
+            elif f==26:
+                v=[(1+(m&(1<<b)-1)/(1<<b))*2.0**((m>>b)-15) if m>>b else m/(1<<b)*2.0**-14 for p in struct.unpack('<%dI'%w,q) for m,b in ((p&2047,6),(p>>11&2047,6),(p>>22,5),(0,5))]
+                for c in range(4): ch[c]+=v[c::4]
+                q=bytes(min(255,int(x**.4545*255)) for x in v)
             else:
                 if f==87: q=bytes(q[i+k] for i in range(0,4*w,4) for k in (2,1,0,3))
                 if y%4==0 or d>1:

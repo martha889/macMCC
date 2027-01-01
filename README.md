@@ -1,6 +1,6 @@
 # macMCC: Halo: The Master Chief Collection on Apple silicon Macs
 
-> **Only the first missions of Halo 3 and Halo 3: ODST have been tried so far.** Work on the rest is ongoing, and pull requests are welcome.
+> **Only the first missions of Halo 3, Halo 3: ODST and Halo: Reach have been tried so far.** Work on the rest is ongoing, and pull requests are welcome.
 
 Scripts that turn **your own Steam copy** of Halo: The Master Chief Collection (Windows) into a native Mac app. The game's
 x64 code is translated to ARM64 ahead of time, and its Direct3D 11 graphics run on Metal. There is no Wine, no virtual
@@ -14,13 +14,14 @@ build: it contains the game.
 
 ## State
 
-Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), through the menus and into the first missions of Halo 3 and Halo 3: ODST.
+Early, and being worked on. It has been played on one Mac (M5 Max, macOS 26), through the menus and into the first missions of Halo 3, Halo 3: ODST and Halo: Reach. What is known to be wrong is in the [issues](https://github.com/martha889/macMCC/issues).
 
 | | |
 |---|---|
 | Halo 3 campaign | Starts and plays; only the beginning has been tried |
 | Halo 3: ODST campaign | Starts and plays, at about 60 fps on that Mac; only the beginning has been tried |
-| Reach, Halo 4, Halo 2, Halo 2 Anniversary multiplayer, Halo 1 | Translated, and their engines load; no mission tried yet |
+| Halo: Reach campaign | Playable, mostly at 50 to 60 fps on that Mac, with some stutters; only the beginning has been tried |
+| Halo 4, Halo 2, Halo 2 Anniversary multiplayer, Halo 1 | Translated, and their engines load; no mission tried yet |
 | Keyboard and mouse | Work |
 | Xbox sign-in | Works, in a window showing Microsoft's own page |
 | Controllers | Tried with a PS4 controller in Halo 3: ODST; others not tried |
@@ -59,7 +60,7 @@ If the Keychain asks for the Xbox sign-in again after every build, sign the app 
 
 ## Contributing
 
-Pull requests are welcome, and so are issues. Most useful now: later missions of Halo 3 and ODST, the other Halo games, controllers, and
+Pull requests are welcome, and so are issues. Most useful now: the open issues, later missions of Halo 3, ODST and Reach, the other Halo games, controllers, and
 other Macs. In an issue, say which Mac and macOS you have, what you did, and the last lines of `build/play.log` (read them
 first). Never attach game files or a converted app.
 
